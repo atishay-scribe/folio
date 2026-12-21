@@ -89,9 +89,11 @@ async function createSession(event, { id, cols, rows, cwdFrom }) {
     const inherited = (await getCwds([parent.pty.pid]))[parent.pty.pid];
     if (isDir(inherited)) cwd = inherited;
   }
+  // The window may have closed while lsof ran; a shell spawned now would never be killed.
+  if (win.isDestroyed()) return;
 
   const p = pty.spawn(SHELL, ['-l'], { name: 'xterm-256color', cols, rows, cwd, env: shellEnv() });
-  const s = { key: sessionKey(event.sender, id), id, pty: p, win, buffer: '', unacked: 0, paused: false };
+  const s = { key: sessionKey(event.sender, id), id, pty: p, win, buffer: '', unacked: 0, paused: false, exited: false };
   sessions.set(s.key, s);
 
   p.onData((data) => {
@@ -105,19 +107,32 @@ async function createSession(event, { id, cols, rows, cwdFrom }) {
     }
   });
   p.onExit(({ exitCode }) => {
+    s.exited = true;
     flush(s);
     sessions.delete(s.key);
     if (!win.isDestroyed()) win.webContents.send('pty:exit', id, exitCode);
   });
 }
 
+// SIGHUP first, like closing a Terminal.app window. A shell that ignores it
+// gets SIGKILL, so it can't keep its pty allocated until Folio quits.
+const KILL_GRACE_MS = 3000;
+
 function killSession(s) {
   sessions.delete(s.key);
   try {
-    s.pty.kill();
+    s.pty.kill('SIGHUP');
   } catch {
-    // already gone
+    return; // already gone
   }
+  setTimeout(() => {
+    if (s.exited) return;
+    try {
+      s.pty.kill('SIGKILL');
+    } catch {
+      // exited in the meantime
+    }
+  }, KILL_GRACE_MS).unref();
 }
 
 // True when something other than the shell itself is in the foreground.

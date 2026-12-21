@@ -59,6 +59,7 @@ Three processes, with no framework:
   - Paths come from `webUtils.getPathForFile` in preload, because Electron removed `File.path`.
   - `shellEscape` escapes only ASCII metacharacters. macOS screenshot names contain a narrow no-break space, which shells don't split on.
   - Main cancels `will-navigate`. Without that, a file or link dropped anywhere else navigates the page away, and every tab goes with it.
+- **node-pty is pinned to a 1.2 beta**: 1.1.0's macOS spawn path never closes the parent's copy of the pty's slave fd and leaks one extra `/dev/ptmx` per spawn, so every tab ever opened held about two ptys until Folio quit. macOS caps them (`kern.tty.ptmx_max`, 511 by default), and new tabs then failed. Don't go back to 1.1.0. Check `lsof -p <main pid> | grep -c ptmx` stays flat while opening and closing tabs.
 - **Shell environment** (`shellEnv()`): strips variables from whatever launched Folio (npm, ELECTRON, iTerm, VS Code, Claude Code, tmux, SHLVL, PWD…). It sets `TERM=xterm-256color`, `COLORTERM=truecolor`, and `TERM_PROGRAM=Folio`, and spawns a login shell (`-l`) so PATH is right when launched from Finder.
 - **WebGL:** each tab loads a `WebglAddon`. Chromium caps live contexts and drops the oldest, so `onContextLoss` disposes the addon and sets `tab.webgl = null`, and `activate()` reattaches it. xterm waits 3s for a lost context before firing that event.
 - **Window title:** the renderer sets `document.title`, which the BrowserWindow mirrors.
