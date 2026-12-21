@@ -148,8 +148,13 @@ function isBusy(s) {
   return !!name && name.replace(/^-/, '') !== SHELL_NAME;
 }
 
+// node-pty reports the real binary's name, after symlinks. Claude Code's native
+// install is ~/.local/bin/claude -> ~/.local/share/claude/versions/<version>,
+// so it shows up as e.g. "2.1.339".
+const processName = (s) => (/^\d+(\.\d+)+$/.test(s.pty.process) ? 'claude' : s.pty.process);
+
 // Foreground program names, e.g. ["vim", "npm"].
-const runningProcesses = (list) => list.filter(isBusy).map((s) => s.pty.process);
+const runningProcesses = (list) => list.filter(isBusy).map(processName);
 
 function sessionsOf(win) {
   return [...sessions.values()].filter((s) => s.win === win);
@@ -229,7 +234,7 @@ ipcMain.handle('pty:info', async (event, ids, withCwd) => {
   const cwds = withCwd ? await getCwds(owned.map((s) => s.pty.pid)) : {};
   return owned.map((s) => ({
     id: s.id,
-    process: s.pty.process,
+    process: processName(s),
     isShell: !isBusy(s),
     cwd: tildify(cwds[s.pty.pid]) || null,
   }));
