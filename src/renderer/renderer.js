@@ -70,7 +70,8 @@ function subtitle(tab) {
   return tab.exitCode !== null ? `exited (${tab.exitCode})` : tab.cwd || '';
 }
 
-function createTab({ cwdFrom, index = tabs.length } = {}) {
+// `restore` comes from the saved session: { cwd, customName, agent }.
+function createTab({ cwdFrom, index = tabs.length, restore = null } = {}) {
   const host = document.createElement('div');
   host.className = 'term';
   el.terminals.append(host);
@@ -107,7 +108,7 @@ function createTab({ cwdFrom, index = tabs.length } = {}) {
     els: null, // the sidebar item's title/subtitle/shortcut elements
     webgl: null, // WebglAddon; null = not loaded yet or context lost, false = unsupported
     ready: null, // settles once main has spawned the shell
-    customName: null,
+    customName: restore?.customName || null,
     oscTitle: '',
     process: '',
     isShell: true,
@@ -168,7 +169,9 @@ function createTab({ cwdFrom, index = tabs.length } = {}) {
 
   // Wait for the tab we inherit a directory from, in case its shell is still starting.
   tab.ready = Promise.resolve(byId.get(cwdFrom)?.ready)
-    .then(() => api.createPty({ id: tab.id, cols: term.cols, rows: term.rows, cwdFrom }))
+    .then(() =>
+      api.createPty({ id: tab.id, cols: term.cols, rows: term.rows, cwdFrom, cwd: restore?.cwd, agent: restore?.agent }),
+    )
     .then(refreshInfoSoon, (err) => {
       // e.g. macOS is out of ptys (kern.tty.ptmx_max). Say so instead of showing a blank tab.
       const reason = String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
@@ -291,6 +294,7 @@ function activate(tab, { focus = true } = {}) {
   fitActive();
   refreshSearch();
   if (focus) tab.term.focus();
+  saveLayoutSoon();
 }
 
 // Puts a tab at `index` in both the tabs array and the sidebar.
@@ -300,6 +304,7 @@ function placeTab(tab, index) {
   index = Math.max(0, Math.min(index, tabs.length));
   tabs.splice(index, 0, tab);
   el.tabs.insertBefore(tab.item, tabs[index + 1]?.item ?? null);
+  saveLayoutSoon();
 }
 
 function removeTab(tab) {
@@ -310,6 +315,7 @@ function removeTab(tab) {
   tab.term.dispose();
   tab.host.remove();
   tab.item.remove();
+  saveLayoutSoon();
   if (!tabs.length) {
     api.closeWindow();
     return;
@@ -360,6 +366,7 @@ function startRename(tab) {
     if (done) return;
     done = true;
     if (commit) tab.customName = input.value.trim() || null;
+    saveLayoutSoon();
     input.remove();
     titleEl.hidden = false;
     tab.item.draggable = true;
@@ -372,6 +379,29 @@ function startRename(tab) {
     else if (e.key === 'Escape') finish(false);
   });
   input.addEventListener('blur', () => finish(true));
+}
+
+// ---------------------------------------------------------------------------
+// Restoring tabs after a restart. Main keeps the latest layout of each window
+// and, on quit, adds each tab's directory and any agent conversation running in
+// it (Claude Code, Codex, Cursor, agy), so it can reopen them on next launch.
+
+let layoutTimer = null;
+function saveLayoutSoon() {
+  clearTimeout(layoutTimer);
+  layoutTimer = setTimeout(() => {
+    api.saveLayout({
+      active: tabs.indexOf(active),
+      tabs: tabs.map((t) => ({ id: t.id, customName: t.customName })),
+    });
+  }, 200);
+}
+
+async function restoreOrCreate() {
+  const saved = await api.takeRestore();
+  if (!saved?.tabs?.length) return createTab();
+  for (const restore of saved.tabs) createTab({ restore });
+  activate(tabs[saved.active] || tabs[tabs.length - 1]);
 }
 
 // ---------------------------------------------------------------------------
@@ -685,4 +715,4 @@ window.addEventListener('focus', () => {
   }
 });
 
-createTab();
+restoreOrCreate();

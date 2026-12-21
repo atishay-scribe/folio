@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld('folio', {
   resize: (id, cols, rows) => ipcRenderer.send('pty:resize', id, cols, rows),
   closeTabs: (ids) => ipcRenderer.invoke('pty:close', ids),
   info: (ids, withCwd) => ipcRenderer.invoke('pty:info', ids, withCwd),
+  saveLayout: (layout) => ipcRenderer.send('session:layout', layout),
+  takeRestore: () => ipcRenderer.invoke('session:take-restore'),
 
   openExternal: (url) => ipcRenderer.send('open-external', url),
   closeWindow: () => ipcRenderer.send('window:close'),

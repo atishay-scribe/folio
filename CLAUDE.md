@@ -12,7 +12,7 @@ npm start          # dev mode; Dock and menu bar say "Electron" because macOS re
 npm run package    # dist/Folio-darwin-arm64/Folio.app, ad-hoc signed
 npm run dmg        # package + dist/Folio-<version>-<arch>.dmg (scripts/make-dmg.js, hdiutil)
 npm run icon       # regenerate assets/icon.png + icon.icns from assets/icon.svg
-node --check src/main.js src/preload.js src/renderer/renderer.js src/themes.js   # quick syntax check
+node --check src/main.js src/agents.js src/preload.js src/renderer/renderer.js src/themes.js   # quick syntax check
 ```
 
 There is no build step, bundler, linter, or test suite. The renderer loads the UMD builds of xterm and its addons straight from `../../node_modules/...` via `<script>` tags (globals like `Terminal`, `FitAddon.FitAddon`). The same relative paths work inside the packaged `app.asar`.
@@ -64,6 +64,15 @@ Three processes, with no framework:
 - **WebGL:** each tab loads a `WebglAddon`. Chromium caps live contexts and drops the oldest, so `onContextLoss` disposes the addon and sets `tab.webgl = null`, and `activate()` reattaches it. xterm waits 3s for a lost context before firing that event.
 - **Window title:** the renderer sets `document.title`, which the BrowserWindow mirrors.
 - **Last tab and no windows:** closing the last tab closes the window. The app stays alive with no windows, like Terminal.app (`window-all-closed` has an empty handler on purpose).
+
+### Restoring tabs after a restart
+
+- The renderer sends its layout to main on every tab change (`session:layout`, debounced in `saveLayoutSoon()`): `{ active, tabs: [{ id, customName }] }`. Main stores the object as-is, so new per-window or per-tab fields (e.g. folders) round-trip without main changes.
+- On quit (after the confirmation, while shells are still alive) and every 60s, `saveSession()` writes `userData/session.json`: each open window's layout and bounds, with `cwd` and `agent` added to each tab. Windows closed before quitting aren't saved, like Terminal.app.
+- On launch, `restoreSession()` reopens those windows; each renderer fetches its saved window once with `session:take-restore` and calls `createTab({ restore })` per tab. `pty:create` gets `cwd` and `agent`.
+- **Agents** (`src/agents.js`): Claude Code, Codex, Cursor's agent CLI and agy. `detectAgents()` walks the process tree under each shell (`ps -o args`, not node-pty's process name: macOS reports a symlink's target, so Claude Code shows up as `2.1.339` and Cursor's agent as `node`). The conversation id comes from, in order: `~/.claude/sessions/<pid>.json`; the session file the process holds open (Codex's rollout jsonl, Cursor's `store.db`, via lsof); the newest session file for its cwd written since it started; agy's `last_conversations.json`. Claude Code doesn't keep its transcript open, so lsof can't find it.
+- A restored agent tab spawns `$SHELL -l -i -c '<resume>; exec $SHELL -l'`: the agent resumes (`claude --resume <id>`, `codex resume <id>`, `cursor-agent --resume <id>`, `agy --conversation <id>`, or the "latest in this directory" form when no id was found), and the tab becomes a normal shell when it exits. Ids are checked against `SAFE_ID` before going into the command.
+- Only Claude Code has been checked against a real install. The Codex, Cursor and agy storage paths come from their docs.
 
 ### Themes
 
