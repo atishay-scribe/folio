@@ -169,7 +169,13 @@ function createTab({ cwdFrom, index = tabs.length } = {}) {
   // Wait for the tab we inherit a directory from, in case its shell is still starting.
   tab.ready = Promise.resolve(byId.get(cwdFrom)?.ready)
     .then(() => api.createPty({ id: tab.id, cols: term.cols, rows: term.rows, cwdFrom }))
-    .then(refreshInfoSoon);
+    .then(refreshInfoSoon, (err) => {
+      // e.g. macOS is out of ptys (kern.tty.ptmx_max). Say so instead of showing a blank tab.
+      const reason = String(err?.message || err).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+      tab.exitCode = -1;
+      term.write(`\x1b[31mCould not start a shell: ${reason}\x1b[0m\r\n`);
+      render(tab);
+    });
 }
 
 function write(tab, data) {
