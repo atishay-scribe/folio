@@ -26,6 +26,7 @@ const store = {
 
 const $ = (sel) => document.querySelector(sel);
 const el = {
+  main: $('#main'),
   tabs: $('#tabs'),
   newTab: $('#new-tab'),
   resizer: $('#resizer'),
@@ -44,10 +45,10 @@ const setText = (node, text) => {
   if (node.textContent !== text) node.textContent = text;
 };
 
+const params = new URLSearchParams(location.search);
+const localHost = params.get('hostname');
 // Chosen in the main process: arrives in the page URL, then as 'theme' events.
-let theme =
-  FOLIO_THEMES.byId[new URLSearchParams(location.search).get('theme')] ||
-  FOLIO_THEMES.byId[FOLIO_THEMES.defaults.dark];
+let theme = FOLIO_THEMES.byId[params.get('theme')] || FOLIO_THEMES.byId[FOLIO_THEMES.defaults.dark];
 
 const tabs = []; // in sidebar order
 const byId = new Map(); // tab id (also its PTY session id in main) -> tab
@@ -85,9 +86,7 @@ function createTab({ cwdFrom, index = tabs.length, restore = null } = {}) {
     macOptionClickForcesSelection: true,
     drawBoldTextInBrightColors: true,
     theme: theme.terminal,
-    // OSC 8 hyperlinks (Claude Code, gh, ls --hyperlink). xterm's default asks
-    // with confirm() and then calls window.open().
-    linkHandler: { activate: (_e, uri) => api.openExternal(uri) },
+    linkHandler: terminalLinks(host, (uri) => openPreview(tab, uri)),
   });
   const fit = new FitAddon.FitAddon();
   const search = new SearchAddon.SearchAddon();
@@ -104,6 +103,7 @@ function createTab({ cwdFrom, index = tabs.length, restore = null } = {}) {
     fit,
     search,
     host,
+    preview: null,
     item: null,
     els: null, // the sidebar item's title/subtitle/shortcut elements
     webgl: null, // WebglAddon; null = not loaded yet or context lost, false = unsupported
@@ -224,7 +224,7 @@ function buildItem(tab) {
     if (e.button === 0 && !e.target.closest('.tab-close, input')) activate(tab, { focus: false });
   });
   li.addEventListener('click', (e) => {
-    if (!e.target.closest('input')) tab.term.focus();
+    if (!e.target.closest('input')) focusTab(tab);
   });
   tab.els.title.addEventListener('dblclick', () => startRename(tab));
   li.querySelector('.tab-close').addEventListener('click', (e) => {
@@ -244,7 +244,7 @@ function buildItem(tab) {
   li.addEventListener('dragend', () => {
     li.classList.remove('dragging');
     dragging = null;
-    active?.term.focus();
+    if (active) focusTab(active);
   });
 }
 
@@ -281,10 +281,12 @@ function activate(tab, { focus = true } = {}) {
   const prev = active;
   if (prev && prev !== tab) {
     prev.host.classList.remove('active');
+    if (prev.preview) prev.preview.hidden = true;
     if (!el.find.hidden) prev.search.clearDecorations();
   }
   active = tab;
   tab.host.classList.add('active');
+  if (tab.preview) tab.preview.hidden = false;
   tab.activity = false;
   tab.bell = false;
   if (prev && prev !== tab) render(prev);
@@ -293,8 +295,17 @@ function activate(tab, { focus = true } = {}) {
   if (tab.webgl === null && tab.term.element) attachWebgl(tab);
   fitActive();
   refreshSearch();
-  if (focus) tab.term.focus();
+  if (focus) focusTab(tab);
   saveLayoutSoon();
+}
+
+function focusTab(tab) {
+  // An expanded preview, or one in a narrow window, covers the terminal.
+  if (tab.preview && !tab.preview.querySelector('.divider').offsetWidth) {
+    tab.preview.querySelector('iframe').focus();
+  } else {
+    tab.term.focus();
+  }
 }
 
 // Puts a tab at `index` in both the tabs array and the sidebar.
@@ -313,6 +324,7 @@ function removeTab(tab) {
   tabs.splice(i, 1);
   byId.delete(tab.id);
   tab.term.dispose();
+  tab.preview?.remove();
   tab.host.remove();
   tab.item.remove();
   saveLayoutSoon();
@@ -371,7 +383,7 @@ function startRename(tab) {
     titleEl.hidden = false;
     tab.item.draggable = true;
     render(tab);
-    if (tab === active) tab.term.focus();
+    if (tab === active) focusTab(tab);
   };
   input.addEventListener('keydown', (e) => {
     e.stopPropagation();
@@ -402,6 +414,88 @@ async function restoreOrCreate() {
   if (!saved?.tabs?.length) return createTab();
   for (const restore of saved.tabs) createTab({ restore });
   activate(tabs[saved.active] || tabs[tabs.length - 1]);
+}
+
+// ---------------------------------------------------------------------------
+// OSC 8 links and HTML previews
+
+function terminalLinks(host, preview) {
+  let hovered = null;
+  let pressed = null;
+  // Codex listens for mouse presses and opens its own source pane before
+  // xterm's activate callback runs. Claim just plain HTML clicks in capture.
+  host.addEventListener('mousedown', (e) => {
+    pressed = null;
+    if (!hovered || e.button !== 0 || e.metaKey || e.altKey || e.ctrlKey || e.shiftKey) return;
+    pressed = hovered;
+    e.stopPropagation();
+    e.preventDefault();
+  }, true);
+  host.addEventListener('click', () => {
+    if (pressed && pressed === hovered) preview(pressed);
+    pressed = null;
+  });
+  return {
+    allowNonHttpProtocols: true,
+    hover(_event, uri) {
+      hovered = null;
+      if (!/^file:\/\//i.test(uri) || !URL.canParse(uri)) return;
+      const url = new URL(uri);
+      if ((!url.hostname || url.hostname === localHost) && /\.html?$/i.test(url.pathname)) hovered = uri;
+    },
+    leave() {
+      hovered = null;
+    },
+    activate(_event, uri) {
+      if (/^https?:/i.test(uri)) api.openExternal(uri);
+    },
+  };
+}
+
+async function openPreview(tab, uri) {
+  const file = await api.openPreview(tab.id, uri);
+  if (!file || !byId.has(tab.id)) return;
+  if (!tab.preview) tab.preview = buildPreview(tab);
+  const panel = tab.preview;
+  const name = panel.querySelector('.preview-name');
+  name.textContent = file.name;
+  name.title = file.path;
+  panel.querySelector('.preview-reload').onclick = () => openPreview(tab, uri);
+  panel.querySelector('iframe').src = file.url;
+  panel.hidden = tab !== active;
+  if (!panel.isConnected) el.main.append(panel);
+}
+
+function buildPreview(tab) {
+  const panel = $('#preview-template').content.firstElementChild.cloneNode(true);
+  const frame = panel.querySelector('iframe');
+  frame.addEventListener('load', () => {
+    if (tab === active && tab.preview === panel) frame.focus();
+  });
+  panel.querySelector('.preview-close').addEventListener('click', () => closePreview(tab));
+  panel.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closePreview(tab);
+  });
+  const expand = panel.querySelector('.preview-expand');
+  expand.addEventListener('click', () => {
+    const expanded = panel.classList.toggle('expanded');
+    expand.ariaPressed = String(expanded);
+    expand.title = expand.ariaLabel = expanded ? 'Restore split view' : 'Expand preview';
+    frame.focus();
+  });
+  panel.querySelector('.divider').addEventListener('mousedown', (e) => {
+    const { right, width } = el.main.getBoundingClientRect();
+    dragDivider(e, (x) => setPreviewWidth((right - x) / width), () => store.set('previewWidth', previewWidth));
+  });
+  return panel;
+}
+
+function closePreview(tab) {
+  if (!tab.preview) return;
+  tab.preview.remove();
+  tab.preview = null;
+  api.closePreview(tab.id);
+  if (tab === active) tab.term.focus();
 }
 
 // ---------------------------------------------------------------------------
@@ -555,19 +649,30 @@ function setSidebarWidth(w) {
 }
 setSidebarWidth(sidebarWidth);
 
-el.resizer.addEventListener('mousedown', (e) => {
+let previewWidth;
+function setPreviewWidth(fraction) {
+  previewWidth = Math.max(0.2, Math.min(0.8, fraction));
+  el.main.style.setProperty('--preview-width', `${previewWidth * 100}cqw`);
+}
+setPreviewWidth(store.get('previewWidth', 0.46));
+
+function dragDivider(e, resize, save) {
   e.preventDefault();
   document.body.classList.add('resizing');
-  const move = (ev) => setSidebarWidth(ev.clientX);
+  const move = (ev) => resize(ev.clientX);
   const up = () => {
     window.removeEventListener('mousemove', move);
     window.removeEventListener('mouseup', up);
     document.body.classList.remove('resizing');
-    store.set('sidebarWidth', sidebarWidth);
-    active?.term.focus();
+    save();
+    if (active) focusTab(active);
   };
   window.addEventListener('mousemove', move);
   window.addEventListener('mouseup', up);
+}
+
+el.resizer.addEventListener('mousedown', (e) => {
+  dragDivider(e, setSidebarWidth, () => store.set('sidebarWidth', sidebarWidth));
 });
 
 function toggleSidebar() {
@@ -669,7 +774,10 @@ api.onMenu((action, tabId) => {
     case 'duplicateTab':
       return target && createTab({ cwdFrom: target.id, index: tabs.indexOf(target) + 1 });
     case 'closeTab':
+      if (tabId == null && target?.preview?.contains(document.activeElement)) return closePreview(target);
       return closeTabs([target]);
+    case 'closePreview':
+      return target && closePreview(target);
     case 'closeOtherTabs':
       return closeTabs(tabs.filter((t) => t !== target));
     case 'renameTab':

@@ -215,7 +215,7 @@ input {
   line-height: 1;
 }
 
-#resizer {
+.divider {
   position: relative;
   flex: none;
   width: 1px;
@@ -224,7 +224,7 @@ input {
   z-index: 5;
 }
 
-#resizer::after {
+.divider::after {
   content: '';
   position: absolute;
   top: 0;
@@ -238,6 +238,10 @@ body.resizing * {
   cursor: col-resize !important;
 }
 
+body.resizing iframe {
+  pointer-events: none;
+}
+
 body.sidebar-hidden #sidebar,
 body.sidebar-hidden #resizer {
   display: none;
@@ -246,16 +250,18 @@ body.sidebar-hidden #resizer {
 /* ---- Terminal area ------------------------------------------------------ */
 
 #main {
+  position: relative;
+  container-type: inline-size;
   flex: 1;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: var(--header-height) minmax(0, 1fr);
   background: var(--term-bg);
 }
 
 #header {
-  height: var(--header-height);
-  flex: none;
+  grid-column: 1;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -276,8 +282,7 @@ body.sidebar-hidden #header {
 
 #terminals {
   position: relative;
-  flex: 1;
-  min-height: 0;
+  grid-column: 1;
 }
 
 .term {
@@ -290,6 +295,112 @@ body.sidebar-hidden #header {
 
 .term:not(.active) {
   display: none;
+}
+
+/* ---- HTML preview ------------------------------------------------------- */
+
+.preview {
+  grid-column: 2;
+  grid-row: 1 / -1;
+  display: grid;
+  grid-template-columns: 1px minmax(0, 1fr);
+  grid-template-rows: var(--header-height) minmax(0, 1fr);
+  width: clamp(320px, var(--preview-width), 100cqw - 320px);
+  background: var(--term-bg);
+}
+
+.preview .divider {
+  grid-row: 1 / -1;
+  background: var(--panel-border);
+}
+
+.preview-toolbar {
+  grid-column: 2;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 10px 0 14px;
+  color: var(--header-fg);
+}
+
+.preview-name {
+  flex: 1;
+  font-weight: 500;
+  margin: 0 6px 0 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.preview-toolbar svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.preview-icon {
+  color: var(--accent);
+}
+
+.preview-toolbar button {
+  display: grid;
+  place-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+}
+
+.preview-toolbar button:hover {
+  background: var(--sidebar-hover);
+  color: var(--sidebar-fg);
+}
+
+.preview iframe {
+  grid-column: 2;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  color-scheme: light;
+}
+
+.preview:not(.expanded) .collapse,
+.preview.expanded .expand,
+.preview.expanded .divider {
+  display: none;
+}
+
+.preview.expanded {
+  position: absolute;
+  grid-area: auto;
+  inset: 0;
+  width: auto;
+  z-index: 15;
+}
+
+body.sidebar-hidden .preview.expanded .preview-toolbar {
+  padding-left: 84px;
+}
+
+/* Keep the page usable when there isn't room for two panes. */
+@container (width < 640px) {
+  .preview {
+    position: absolute;
+    grid-area: auto;
+    inset: 0;
+    width: auto;
+    z-index: 15;
+  }
+  .preview .divider,
+  .preview .preview-expand { display: none; }
+  body.sidebar-hidden .preview-toolbar { padding-left: 84px; }
 }
 
 /* Files dragged over the terminal; dropping pastes their paths */

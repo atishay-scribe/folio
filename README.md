@@ -42,6 +42,24 @@ Developer account to sign and notarize the app.
 - Drop files, such as a screenshot, on the terminal to paste their paths. Claude Code and Codex attach a pasted image path as an image.
 - Drag the sidebar edge to resize it. Press ⌃⌘S to hide it.
 
+## HTML previews
+
+Click a local `.html` or `.htm` link in a Codex reply to render the page beside
+the terminal. **⌘-click** passes the click to Codex for its source view. This
+works with terminal hyperlinks (OSC 8), including links whose label is different
+from the filename.
+
+Drag the divider to resize the page. The toolbar can reload the file from disk,
+expand it, or close it. **Esc** closes a focused preview. Each tab keeps its
+own page, and narrow windows show the page over the terminal.
+
+Previews run in a sandbox. Inline scripts and relative scripts, stylesheets,
+fonts, and images inside the page's folder work. Remote resources are blocked.
+Following a web link asks before opening your browser.
+
+Run `node scripts/test-preview.js` to check HTML links, mouse handling,
+terminal resizing, and preview isolation in a hidden Electron window.
+
 ## Themes
 
 Choose one from **View → Theme**. The 14 built-in themes:

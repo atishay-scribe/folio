@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, screen, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, protocol, screen, shell } = require('electron');
 const { execFile } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -6,8 +6,11 @@ const path = require('path');
 const pty = require('node-pty');
 const THEMES = require('./themes');
 const { detectAgents, resumeCommand } = require('./agents');
+const { createPreview, previewResponse } = require('./preview');
 
 app.setName('Folio');
+// Relative assets use standard URL resolution. Fonts and ES modules use CORS.
+protocol.registerSchemesAsPrivileged([{ scheme: 'folio-preview', privileges: { standard: true, corsEnabled: true } }]);
 
 const SHELL = process.env.SHELL || '/bin/zsh';
 const SHELL_NAME = path.basename(SHELL);
@@ -240,7 +243,23 @@ ipcMain.handle('pty:info', async (event, ids, withCwd) => {
   }));
 });
 
-// Links open in the default browser, never in an Electron window.
+// Only the terminal frame can authorize a preview. Replacing it or removing
+// the PTY session also revokes the old URL and its relative assets.
+ipcMain.handle('preview:open', (event, id, uri) => {
+  const session = ownedSession(event, id);
+  if (!session || event.senderFrame !== event.sender.mainFrame) return null;
+  const preview = createPreview(uri);
+  if (!preview) return null;
+  session.preview = preview;
+  return { url: preview.url, name: preview.name, path: preview.filename };
+});
+
+ipcMain.on('preview:close', (event, id) => {
+  const session = ownedSession(event, id);
+  if (session && event.senderFrame === event.sender.mainFrame) session.preview = null;
+});
+
+// Web links open in the default browser, never in an Electron window.
 function openExternal(url) {
   if (/^(https?|mailto|ftp):/i.test(url)) shell.openExternal(url);
 }
@@ -486,10 +505,39 @@ function createWindow({ bounds } = {}) {
 
   const win = new BrowserWindow(opts);
   // The theme rides along in the URL so the first paint is already themed.
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'), { query: { theme: currentThemeId() } });
+  win.loadFile(path.join(__dirname, 'renderer', 'index.html'), {
+    query: { theme: currentThemeId(), hostname: os.hostname().toLowerCase() },
+  });
   win.once('ready-to-show', () => win.show());
-  // A file or link dropped outside the terminal would navigate the page away, taking every tab with it.
-  win.webContents.on('will-navigate', (event) => event.preventDefault());
+  // Keep drops and links from navigating the terminal or replacing a preview.
+  // In-page anchors don't trigger this event. Other navigations could be
+  // script-driven, so require a user decision before launching a browser.
+  let askingToOpen = false;
+  win.webContents.on('will-frame-navigate', async (event) => {
+    if (!event.isMainFrame && event.initiator === win.webContents.mainFrame && event.url.startsWith('folio-preview:')) return;
+    event.preventDefault();
+    if (askingToOpen || !event.initiator?.url.startsWith('folio-preview:') || !/^https?:\/\//i.test(event.url)) return;
+    askingToOpen = true;
+    try {
+      const { response } = await dialog.showMessageBox(win, {
+        message: 'Open this link in your browser?',
+        detail: event.url,
+        buttons: ['Open', 'Cancel'],
+        cancelId: 1,
+      });
+      if (response === 0) openExternal(event.url);
+    } finally {
+      askingToOpen = false;
+    }
+  });
+  // Escape in a sandboxed iframe doesn't bubble to the terminal's document.
+  win.webContents.on('before-input-event', (event, input) => {
+    const contents = win.webContents;
+    if (input.type === 'keyDown' && input.key === 'Escape' && contents.focusedFrame?.parent) {
+      event.preventDefault();
+      contents.send('menu', 'closePreview');
+    }
+  });
   // A window.open() would get a BrowserWindow with our preload, i.e. a remote page with shell access.
   win.webContents.setWindowOpenHandler(({ url }) => {
     openExternal(url);
@@ -627,6 +675,13 @@ function buildMenu() {
 }
 
 app.whenReady().then(() => {
+  protocol.handle('folio-preview', (request) => {
+    const url = new URL(request.url);
+    for (const session of sessions.values()) {
+      if (session.preview?.id === url.hostname) return previewResponse(session.preview, url);
+    }
+    return new Response(null, { status: 404 });
+  });
   // Packaged builds get the icon from the bundle (assets/icon.icns); in dev
   // the Dock would otherwise show Electron's.
   if (!app.isPackaged) app.dock?.setIcon(path.join(__dirname, '..', 'assets', 'icon.png'));

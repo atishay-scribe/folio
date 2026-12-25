@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('folio', {
   takeRestore: () => ipcRenderer.invoke('session:take-restore'),
 
   openExternal: (url) => ipcRenderer.send('open-external', url),
+  openPreview: (id, uri) => ipcRenderer.invoke('preview:open', id, uri),
+  closePreview: (id) => ipcRenderer.send('preview:close', id),
   closeWindow: () => ipcRenderer.send('window:close'),
   bell: () => ipcRenderer.send('bell'),
   contextMenu: (kind, tabId) => ipcRenderer.send('context-menu', kind, tabId),
