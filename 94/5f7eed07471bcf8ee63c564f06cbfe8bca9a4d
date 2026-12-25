@@ -1,0 +1,36 @@
+src/renderer/renderer.js
+  s_173bdb964c6d69::t_1692da11b44140 419
+  s_173bdb964c6d69::t_d443b9344d9228 29,48-49,51,89,106,227,247,284,289,298,302-310,327,386,420-500,652-659,662,667-668,672-675,777,779-780
+scripts/test-preview.js
+  s_173bdb964c6d69::t_641e03c88ce8dd 36-40,48
+  s_173bdb964c6d69::t_c5a810cee857d7 1-35,41-47,49-110
+src/main.js
+  s_173bdb964c6d69::t_1692da11b44140 1
+  s_173bdb964c6d69::t_cb80b2d3e04592 9,12-13,246-262,508-510,512-540,678-684
+README.md
+  s_173bdb964c6d69::t_bd0e8bf0eddf0c 45-62
+src/preload.js
+  s_173bdb964c6d69::t_4830b1feb8cedd 16-17
+src/preview.js
+  s_173bdb964c6d69::t_ee400653f4f9a2 1-68
+src/renderer/index.html
+  s_173bdb964c6d69::t_a2ed98404ddf9b 7,22,40-64
+src/renderer/styles.css
+  s_173bdb964c6d69::t_a6f0df372d2030 218,227,241-244,253-254,257-259,264,285,300-405
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "945f7eed07471bcf8ee63c564f06cbfe8bca9a4d",
+  "prompts": {},
+  "sessions": {
+    "s_173bdb964c6d69": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2aea8-c047-7a61-bb28-d7208f612d1c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Atishay Jain <atishay@scribehow.com>"
+    }
+  }
+}
