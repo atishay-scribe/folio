@@ -10,6 +10,7 @@ Built with Electron, [xterm.js](https://xtermjs.org) (WebGL renderer), and
 ```sh
 npm install
 npm start          # dev mode: runs inside the stock Electron.app
+npm run test:webgl # checks rendered text across two tabs in a hidden window
 npm run package    # builds dist/Folio-darwin-arm64/Folio.app
 npm run dmg        # packages, then wraps it in dist/Folio-<version>-arm64.dmg
 ```
