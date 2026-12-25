@@ -272,8 +272,11 @@ function renderAll() {
 function renderHeader() {
   const title = active ? displayTitle(active) : '';
   setText(el.headerTitle, title);
-  // The BrowserWindow mirrors document.title as its native title.
-  if (document.title !== (title || 'Folio')) document.title = title || 'Folio';
+  // macOS flickers in full screen when the native title changes on every
+  // Codex or Claude spinner frame. Keep the animation inside Folio.
+  const fromTerminal = active?.oscTitle && !active.customName;
+  const windowTitle = (fromTerminal ? title.replace(AGENT_WORKING, '') : title) || 'Folio';
+  if (document.title !== windowTitle) document.title = windowTitle;
 }
 
 function activate(tab, { focus = true } = {}) {
