@@ -1,10 +1,11 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, screen, shell } = require('electron');
 const { execFile } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const pty = require('node-pty');
 const THEMES = require('./themes');
+const { detectAgents, resumeCommand } = require('./agents');
 
 app.setName('Folio');
 
@@ -12,6 +13,7 @@ const SHELL = process.env.SHELL || '/bin/zsh';
 const SHELL_NAME = path.basename(SHELL);
 const HOME = os.homedir();
 
+const shQuote = (s) => `'${s.replace(/'/g, `'\\''`)}'`;
 const tildify = (p) => (p && (p === HOME || p.startsWith(HOME + '/')) ? '~' + p.slice(HOME.length) : p);
 
 // Variables that only make sense for whatever launched us (npm, another
@@ -81,9 +83,9 @@ function flush(s) {
   s.buffer = '';
 }
 
-async function createSession(event, { id, cols, rows, cwdFrom }) {
+async function createSession(event, { id, cols, rows, cwdFrom, cwd: restoreCwd, agent }) {
   const win = BrowserWindow.fromWebContents(event.sender);
-  let cwd = HOME;
+  let cwd = isDir(restoreCwd) ? restoreCwd : HOME;
   const parent = ownedSession(event, cwdFrom);
   if (parent) {
     const inherited = (await getCwds([parent.pty.pid]))[parent.pty.pid];
@@ -92,8 +94,13 @@ async function createSession(event, { id, cols, rows, cwdFrom }) {
   // The window may have closed while lsof ran; a shell spawned now would never be killed.
   if (win.isDestroyed()) return;
 
-  const p = pty.spawn(SHELL, ['-l'], { name: 'xterm-256color', cols, rows, cwd, env: shellEnv() });
+  // A restored tab whose agent was mid-conversation runs its resume command
+  // first, then becomes a normal login shell once the agent exits.
+  const resume = resumeCommand(agent);
+  const args = resume ? ['-l', '-i', '-c', `${resume}; exec ${shQuote(SHELL)} -l`] : ['-l'];
+  const p = pty.spawn(SHELL, args, { name: 'xterm-256color', cols, rows, cwd, env: shellEnv() });
   const s = { key: sessionKey(event.sender, id), id, pty: p, win, buffer: '', unacked: 0, paused: false, exited: false };
+  if (resume) Object.assign(s, { restoredAgent: agent, restoredAt: Date.now() });
   sessions.set(s.key, s);
 
   p.onData((data) => {
@@ -141,8 +148,13 @@ function isBusy(s) {
   return !!name && name.replace(/^-/, '') !== SHELL_NAME;
 }
 
+// node-pty reports the real binary's name, after symlinks. Claude Code's native
+// install is ~/.local/bin/claude -> ~/.local/share/claude/versions/<version>,
+// so it shows up as e.g. "2.1.339".
+const processName = (s) => (/^\d+(\.\d+)+$/.test(s.pty.process) ? 'claude' : s.pty.process);
+
 // Foreground program names, e.g. ["vim", "npm"].
-const runningProcesses = (list) => list.filter(isBusy).map((s) => s.pty.process);
+const runningProcesses = (list) => list.filter(isBusy).map(processName);
 
 function sessionsOf(win) {
   return [...sessions.values()].filter((s) => s.win === win);
@@ -222,7 +234,7 @@ ipcMain.handle('pty:info', async (event, ids, withCwd) => {
   const cwds = withCwd ? await getCwds(owned.map((s) => s.pty.pid)) : {};
   return owned.map((s) => ({
     id: s.id,
-    process: s.pty.process,
+    process: processName(s),
     isShell: !isBusy(s),
     cwd: tildify(cwds[s.pty.pid]) || null,
   }));
@@ -268,6 +280,87 @@ ipcMain.on('context-menu', (event, kind, tabId) => {
         ];
   Menu.buildFromTemplate(template).popup({ window: win });
 });
+
+// ---------------------------------------------------------------------------
+// Restoring windows and tabs after a restart
+//
+// Each renderer keeps main up to date with its layout (tab order, names,
+// active tab, and whatever else it wants back). On quit, main adds each tab's
+// directory and the agent conversation running in it, and writes it all to
+// userData/session.json. On launch, each saved window reopens and its tabs
+// resume their conversations. Windows closed before quitting aren't saved,
+// like Terminal.app.
+
+const layouts = new Map(); // BrowserWindow -> latest layout from its renderer
+const pendingRestores = new Map(); // webContents id -> saved window, until its renderer takes it
+
+const sessionPath = () => path.join(app.getPath('userData'), 'session.json');
+
+ipcMain.on('session:layout', (event, layout) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (win && !win.isDestroyed() && layout && Array.isArray(layout.tabs)) layouts.set(win, layout);
+});
+
+ipcMain.handle('session:take-restore', (event) => {
+  const saved = pendingRestores.get(event.sender.id) || null;
+  pendingRestores.delete(event.sender.id);
+  return saved;
+});
+
+// A freshly restored agent may not have started yet; keep what it was resuming.
+const RESTORE_GRACE_MS = 15_000;
+
+async function saveSession() {
+  const wins = BrowserWindow.getAllWindows().filter((w) => !w.isDestroyed() && layouts.has(w));
+  const live = [...sessions.values()];
+  const pids = live.map((s) => s.pty.pid);
+  const [cwds, agents] = await Promise.all([getCwds(pids), detectAgents(pids)]);
+  const focused = BrowserWindow.getFocusedWindow();
+  const windows = wins.map((win) => {
+    const layout = layouts.get(win);
+    const tabs = layout.tabs.map(({ id, ...tab }) => {
+      const s = sessions.get(`${win.webContents.id}:${id}`);
+      if (!s) return tab;
+      let agent = agents.get(s.pty.pid) || null;
+      if (!agent && s.restoredAgent && Date.now() - s.restoredAt < RESTORE_GRACE_MS) agent = s.restoredAgent;
+      return { ...tab, cwd: cwds[s.pty.pid] || null, agent };
+    });
+    return { ...layout, tabs, bounds: win.getNormalBounds(), focused: win === focused };
+  });
+  try {
+    fs.writeFileSync(sessionPath(), JSON.stringify({ version: 1, windows }, null, 2));
+  } catch {
+    // not fatal; the next launch just opens a fresh window
+  }
+}
+
+// Resolves after saveSession, or after `ms` if lsof/ps hang, so quitting never stalls.
+function saveSessionWithin(ms) {
+  return Promise.race([saveSession().catch(() => {}), new Promise((r) => setTimeout(r, ms))]);
+}
+
+// Reopens the windows saved at last quit. Returns false if there were none.
+function restoreSession() {
+  const saved = readSavedSession();
+  if (!saved.length) return false;
+  let front = null;
+  for (const w of saved) {
+    const win = createWindow({ bounds: w.bounds });
+    pendingRestores.set(win.webContents.id, w);
+    if (w.focused) front = win;
+  }
+  front?.once('ready-to-show', () => front.focus());
+  return true;
+}
+
+function readSavedSession() {
+  try {
+    const { windows } = JSON.parse(fs.readFileSync(sessionPath(), 'utf8'));
+    return Array.isArray(windows) ? windows.filter((w) => Array.isArray(w?.tabs) && w.tabs.length) : [];
+  } catch {
+    return [];
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Themes
@@ -361,7 +454,7 @@ function themeMenu() {
 
 let quitting = false;
 
-function createWindow() {
+function createWindow({ bounds } = {}) {
   const opts = {
     width: 1040,
     height: 660,
@@ -383,7 +476,9 @@ function createWindow() {
   };
   // Cascade new windows like Terminal does.
   const anchor = BrowserWindow.getFocusedWindow();
-  if (anchor) {
+  if (bounds && validBounds(bounds)) {
+    Object.assign(opts, bounds);
+  } else if (anchor) {
     const [x, y] = anchor.getPosition();
     Object.assign(opts, { x: x + 24, y: y + 24 });
     [opts.width, opts.height] = anchor.getSize();
@@ -414,9 +509,22 @@ function createWindow() {
       }
     });
   });
-  win.on('closed', () => sessionsOf(win).forEach(killSession));
+  win.on('closed', () => {
+    layouts.delete(win);
+    sessionsOf(win).forEach(killSession);
+  });
   win.webContents.on('render-process-gone', () => sessionsOf(win).forEach(killSession));
   return win;
+}
+
+// Saved bounds still on a connected display (a monitor may have gone away).
+function validBounds(b) {
+  if (![b.x, b.y, b.width, b.height].every(Number.isFinite)) return false;
+  return screen.getAllDisplays().some(({ workArea: a }) => {
+    const w = Math.min(b.x + b.width, a.x + a.width) - Math.max(b.x, a.x);
+    const h = Math.min(b.y + b.height, a.y + a.height) - Math.max(b.y, a.y);
+    return w >= 100 && h >= 50;
+  });
 }
 
 function sendToFocused(action) {
@@ -530,28 +638,36 @@ app.whenReady().then(() => {
   nativeTheme.on('updated', broadcastTheme);
   Menu.setApplicationMenu(buildMenu());
   app.dock?.setMenu(Menu.buildFromTemplate([{ label: 'New Window', click: () => createWindow() }]));
-  createWindow();
+  if (!restoreSession()) createWindow();
+  // Also save now and then, so a crash or power loss still has recent tabs to bring back.
+  setInterval(() => {
+    if (!quitting && !quitStarted) saveSession().catch(() => {});
+  }, 60_000).unref();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
 
-// One confirmation for the whole app instead of one per window.
+// One confirmation for the whole app instead of one per window. Then, while
+// every shell is still alive to be looked at, save the session for next launch.
+let quitStarted = false;
 app.on('before-quit', (event) => {
   if (quitting) return;
-  const procs = runningProcesses([...sessions.values()]);
-  if (!procs.length) {
-    quitting = true;
-    return;
-  }
   event.preventDefault();
-  confirmTerminate(null, procs, 'app').then((ok) => {
-    if (ok) {
+  if (quitStarted) return; // ⌘Q again while confirming or saving
+  quitStarted = true;
+  const procs = runningProcesses([...sessions.values()]);
+  confirmTerminate(null, procs, 'app')
+    .then(async (ok) => {
+      if (!ok) return;
+      await saveSessionWithin(4000);
       quitting = true;
       app.quit();
-    }
-  });
+    })
+    .finally(() => {
+      quitStarted = false;
+    });
 });
 
 // Like Terminal.app, stay running with no windows; Cmd+N or the dock reopens.
