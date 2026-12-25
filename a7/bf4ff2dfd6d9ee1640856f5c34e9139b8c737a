@@ -1,0 +1,19 @@
+src/renderer/renderer.js
+  s_085fcba069ea1f::t_9281a239928435 275-279
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "a7bf4ff2dfd6d9ee1640856f5c34e9139b8c737a",
+  "prompts": {},
+  "sessions": {
+    "s_085fcba069ea1f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2aeb0-7acc-7e90-b206-9e0bdd9cab61",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Atishay Jain <atishay@scribehow.com>"
+    }
+  }
+}
