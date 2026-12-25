@@ -1,0 +1,25 @@
+README.md
+  s_13494841e52af8::t_9994cc561def35 13
+package-lock.json
+  s_13494841e52af8::t_8c0ede755a667d 16-17,243-249,252-254
+package.json
+  s_13494841e52af8::t_3c9bdf6fc4d15d 10,21-22
+scripts/test-webgl.js
+  s_13494841e52af8::t_83777e6a9eddf7 1-116
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "11d0e19d562a9665e0de50d81479993d0d4b3db0",
+  "prompts": {},
+  "sessions": {
+    "s_13494841e52af8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2aea8-2001-77e2-9a8a-1a5f7b90ad60",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Atishay Jain <atishay@scribehow.com>"
+    }
+  }
+}
