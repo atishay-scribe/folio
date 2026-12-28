@@ -9,9 +9,11 @@ const { once } = require('node:events');
 const { spawnSync } = require('node:child_process');
 
 async function run() {
-  const { app, BrowserWindow, ipcMain } = require('electron');
+  const { app, BrowserWindow, ipcMain, shell } = require('electron');
   app.dock.hide();
   BrowserWindow.prototype.show = () => {};
+  const opened = [];
+  shell.openExternal = async (uri) => { opened.push(uri); };
   const writes = [];
   ipcMain.on('pty:write', (_event, _id, data) => writes.push(data));
   require('node-pty').spawn = () => ({
@@ -40,22 +42,32 @@ async function run() {
   })()`);
   const cols = await evaluate('active.term.cols');
   // Codex enables mouse reporting and links the label with a host-qualified file URL.
-  const data = '\x1b[?1003h\x1b[?1006h\x1b]8;;' + url + '\x07Walkthrough\x1b]8;;\x07';
-  await evaluate(`new Promise(done => active.term.write(${JSON.stringify(data)}, done))`);
-  const point = await evaluate(`(() => {
+  const write = (data) => evaluate(`new Promise(done => active.term.write(${JSON.stringify(data)}, done))`);
+  const hyperlink = (uri, label) => '\x1b]8;;' + uri + '\x07' + label + '\x1b]8;;\x07';
+  await write('\x1b[?1003h\x1b[?1006h' + hyperlink(url, 'Walkthrough'));
+  const { x, y, rowHeight } = await evaluate(`(() => {
     const rect = active.host.querySelector('.xterm-screen').getBoundingClientRect();
-    return { x: rect.left + 12, y: rect.top + 5 };
+    return { x: rect.left + 12, y: rect.top + 5, rowHeight: rect.height / active.term.rows };
   })()`);
   wc.debugger.attach('1.3');
-  const mouse = (type, modifiers = 0) =>
-    wc.debugger.sendCommand('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1, modifiers });
-  await mouse('mouseMoved');
+  const command = 4;
+  const mouse = (type, row, modifiers) =>
+    wc.debugger.sendCommand('Input.dispatchMouseEvent', {
+      type, x, y: y + row * rowHeight, button: 'left', clickCount: 1, modifiers,
+    });
+  async function click(row, modifiers = 0) {
+    await mouse('mouseMoved', row, modifiers);
+    writes.length = 0;
+    await mouse('mousePressed', row, modifiers);
+    await mouse('mouseReleased', row, modifiers);
+    await evaluate('api.info([])'); // Flush the click's IPC messages.
+    return writes.filter((data) => data.startsWith('\x1b[<0;'));
+  }
+
   const narrowed = once(ipcMain, 'pty:resize');
   const loaded = once(wc, 'did-frame-finish-load');
-  await mouse('mousePressed');
-  await mouse('mouseReleased');
+  assert.deepEqual(await click(0), [], 'preview click also reached the TUI');
   await loaded;
-  assert.ok(!writes.some((data) => data.startsWith('\x1b[<0;')), 'click was also sent to the TUI');
   const [frame] = wc.mainFrame.frames;
   assert.equal(await frame.executeJavaScript('document.title'), 'Report');
   assert.equal(await frame.executeJavaScript('typeof window.folio'), 'undefined');
@@ -71,11 +83,26 @@ async function run() {
   await restored;
   assert.equal(await evaluate('active.term.cols'), cols);
 
-  await mouse('mouseMoved');
-  await mouse('mousePressed', 4); // Command
-  await mouse('mouseReleased', 4);
+  assert.ok((await click(0, command)).length, 'Command-click did not reach the TUI');
   assert.equal(await evaluate('!!active.preview'), false);
-  assert.ok(writes.some((data) => data.startsWith('\x1b[<0;')), 'Command-click did not reach the TUI');
+
+  // Codex can open web links itself on mouse-down. Only Folio should see these clicks.
+  const target = 'https://example.com/report';
+  const plain = 'http://example.com/';
+  await write(['', hyperlink(target, 'Report'), plain, hyperlink(target, target), 'Other text'].join('\r\n'));
+  async function checkLink(row, expected, modifiers) {
+    assert.deepEqual(await click(row, modifiers), [], 'web link click also reached the TUI');
+    assert.deepEqual(opened.splice(0), [expected]);
+  }
+  await checkLink(1, target);
+  await checkLink(1, target, command);
+  await checkLink(2, plain);
+  await checkLink(3, target); // Both link providers recognize the displayed URL.
+  assert.ok((await click(4)).length, 'ordinary click did not reach the TUI');
+  assert.deepEqual(opened, []);
+  await write('\x1b[?1003l\x1b[?1006l'); // Normal shell with mouse reporting off.
+  await checkLink(1, target);
+  await checkLink(2, plain);
 
   const { createPreview, previewResponse } = require('../src/preview');
   assert.equal(createPreview('file://other.invalid/tmp/report.html'), null);
@@ -88,7 +115,7 @@ async function run() {
     assert.equal((await previewResponse(preview, new URL(asset, preview.url))).status, 404);
   }
 
-  console.log('HTML preview passed');
+  console.log('Terminal links and HTML preview passed');
 }
 
 if (process.versions.electron) {

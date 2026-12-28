@@ -86,7 +86,6 @@ function createTab({ cwdFrom, index = tabs.length, restore = null } = {}) {
     macOptionClickForcesSelection: true,
     drawBoldTextInBrightColors: true,
     theme: theme.terminal,
-    linkHandler: terminalLinks(host, (uri) => openPreview(tab, uri)),
   });
   const fit = new FitAddon.FitAddon();
   const search = new SearchAddon.SearchAddon();
@@ -95,7 +94,6 @@ function createTab({ cwdFrom, index = tabs.length, restore = null } = {}) {
   term.loadAddon(search);
   term.loadAddon(unicode);
   term.unicode.activeVersion = '11';
-  term.loadAddon(new WebLinksAddon.WebLinksAddon((_e, uri) => api.openExternal(uri)));
 
   const tab = {
     id: nextId++,
@@ -124,6 +122,7 @@ function createTab({ cwdFrom, index = tabs.length, restore = null } = {}) {
 
   activate(tab, { focus: false });
   term.open(host);
+  attachLinks(tab);
   attachWebgl(tab);
   fit.fit();
   term.focus();
@@ -420,39 +419,52 @@ async function restoreOrCreate() {
 }
 
 // ---------------------------------------------------------------------------
-// OSC 8 links and HTML previews
+// Terminal links and HTML previews
 
-function terminalLinks(host, preview) {
+function isLocalHtml(uri) {
+  if (!/^file:\/\//i.test(uri) || !URL.canParse(uri)) return false;
+  const url = new URL(uri);
+  return (!url.hostname || url.hostname === localHost) && /\.html?$/i.test(url.pathname);
+}
+
+function attachLinks(tab) {
+  const { term } = tab;
+  const isWeb = (uri) => /^https?:/i.test(uri);
   let hovered = null;
-  let pressed = null;
-  // Codex listens for mouse presses and opens its own source pane before
-  // xterm's activate callback runs. Claim just plain HTML clicks in capture.
-  host.addEventListener('mousedown', (e) => {
-    pressed = null;
-    if (!hovered || e.button !== 0 || e.metaKey || e.altKey || e.ctrlKey || e.shiftKey) return;
-    pressed = hovered;
+  let previewUri = null;
+
+  // xterm detects links on the screen and reports presses to the PTY on its
+  // parent. Stop the press between them so Codex doesn't open the link too.
+  term.element.querySelector('.xterm-screen').addEventListener('mousedown', (e) => {
+    previewUri = null;
+    if (!hovered || e.button !== 0 || e.altKey) return;
+    if (isWeb(hovered)) {
+      if (term.modes.mouseTrackingMode === 'none') return;
+    } else {
+      // Leave Command-click on local HTML to Codex's source viewer.
+      if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+      previewUri = hovered;
+    }
     e.stopPropagation();
     e.preventDefault();
-  }, true);
-  host.addEventListener('click', () => {
-    if (pressed && pressed === hovered) preview(pressed);
-    pressed = null;
   });
-  return {
+
+  const links = {
     allowNonHttpProtocols: true,
     hover(_event, uri) {
-      hovered = null;
-      if (!/^file:\/\//i.test(uri) || !URL.canParse(uri)) return;
-      const url = new URL(uri);
-      if ((!url.hostname || url.hostname === localHost) && /\.html?$/i.test(url.pathname)) hovered = uri;
+      hovered = isWeb(uri) || isLocalHtml(uri) ? uri : null;
     },
     leave() {
       hovered = null;
     },
-    activate(_event, uri) {
-      if (/^https?:/i.test(uri)) api.openExternal(uri);
+    activate(e, uri) {
+      if (e.button !== 0) return;
+      if (isWeb(uri)) api.openExternal(uri);
+      else if (previewUri === uri) openPreview(tab, uri);
     },
   };
+  term.options.linkHandler = links;
+  term.loadAddon(new WebLinksAddon.WebLinksAddon(links.activate, links));
 }
 
 async function openPreview(tab, uri) {
