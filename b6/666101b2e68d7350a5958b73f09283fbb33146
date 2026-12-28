@@ -1,0 +1,23 @@
+scripts/test-preview.js
+  s_07a989f3f1f0e6::t_4a728f84e1c932 12,15-16,48,50,55-57,88-91,95-96,102
+  s_07a989f3f1f0e6::t_87aa96b37c415b 45-47,53-54,58-66,69,86,92-94,97-101,103-105,118
+src/renderer/renderer.js
+  s_07a989f3f1f0e6::t_a0924acdfee6e8 125,422,430-432,436-438,440-443,445,447,452,460-462,466-467
+  s_07a989f3f1f0e6::t_9926a8f7ac2883 424-429,434-435,439,444,446,451,455,463
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b6666101b2e68d7350a5958b73f09283fbb33146",
+  "prompts": {},
+  "sessions": {
+    "s_07a989f3f1f0e6": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2bd5e-16e8-7373-8d74-7f005ab053be",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "Atishay Jain <atishay@scribehow.com>"
+    }
+  }
+}
